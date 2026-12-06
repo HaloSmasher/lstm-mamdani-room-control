@@ -452,6 +452,10 @@ class BaseController:
     def act(self, obs: ControlObs) -> ControlAction:
         raise NotImplementedError
 
+    def occupancy_forecast(self, obs: ControlObs) -> Optional[float]:
+        """15-minute-ahead occupancy when this controller forecasts; otherwise none."""
+        return None
+
 
 class FixedScheduleController(BaseController):
     """Clock schedule: comfort service from 08:00 inclusive to 22:00 exclusive.
@@ -572,6 +576,12 @@ class LSTMMamdaniController(BaseController):
             return self.fis.infer(float(np.clip(obs.occupancy, 0.0, 1.0)), e_t)
         occ_pred = self._predict(window)
         return self.fis.infer(occ_pred, e_t)
+
+    def occupancy_forecast(self, obs: ControlObs) -> Optional[float]:
+        window = np.asarray(obs.window, dtype=np.float64)
+        if window.ndim != 2 or window.shape[0] != self.lookback or window.shape[1] != 2:
+            return float(np.clip(obs.occupancy, 0.0, 1.0))
+        return self._predict(window)
 
 
 def _seed_history(
