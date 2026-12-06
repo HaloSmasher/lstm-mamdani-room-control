@@ -7,6 +7,7 @@ occupancy and outdoor temperature come from the dataset.
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
 from collections import deque
 from tkinter import ttk
@@ -14,6 +15,7 @@ from typing import Deque, Dict, List, Optional
 
 import numpy as np
 import pandas as pd
+import torch
 
 from config import DEFAULT_CONFIG, Config
 from control_sim import (
@@ -24,8 +26,12 @@ from control_sim import (
     _seed_history,
     build_controllers,
 )
-from data_model import load_or_generate_data, prepare_sequences
-from main import train_or_load
+from data_model import (
+    LSTMOccupancyForecaster,
+    load_or_generate_data,
+    occupancy_model_path,
+    prepare_sequences,
+)
 
 PLAYBACK_MS = 1000
 TRACE_STEPS = 96
@@ -133,17 +139,32 @@ class RoomSession:
         }
 
 
+def _load_weights(path, device: torch.device) -> dict:
+    try:
+        return torch.load(path, map_location=device, weights_only=True)
+    except TypeError:
+        return torch.load(path, map_location=device)
+
+
 def load_rooms(epochs: int = 50):
     """Load the dataset, trained LSTM, and one warmup/test slice per room."""
+    del epochs  # The window only runs a saved checkpoint. Training stays in main.py.
     config = DEFAULT_CONFIG
     df = load_or_generate_data(config=config)
-    bundle = prepare_sequences(df, config)
-    model = train_or_load(bundle, config, epochs)
+    bundle = prepare_sequences(df, config, build_windows=False)
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    model = LSTMOccupancyForecaster(config).to(device)
+    weights = occupancy_model_path()
+    if not weights.is_file():
+        raise FileNotFoundError(f"Trained weights were not found at {weights}. Run main.py once first.")
+    model.load_state_dict(_load_weights(weights, device))
+    model.eval()
     controllers, fis = build_controllers(model, bundle["scaler"], config)
-    print("Compiling Mamdani centroid grid...")
     fis.compile()
-    print("Controller ready.")
     slices = _room_slices(df, bundle["splits"]["test"], config.lookback)
+    ready = os.environ.get("CONTROLLER_READY_FILE")
+    if ready:
+        open(ready, "w", encoding="utf-8").write("ok")
     return config, slices, controllers
 
 

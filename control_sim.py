@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Deque, Dict, List, Optional, Tuple, Union
 
 import numpy as np
@@ -243,6 +244,9 @@ class MamdaniEnergyFIS:
         """Evaluate the centroid surface on a dense grid (min / max / centroid)."""
         if self._compiled:
             return
+        if self._load_centroid_cache():
+            self._compiled = True
+            return
         n_occ = len(self.occ_grid)
         n_err = len(self.err_grid)
         t_grid = np.full((n_occ, n_err), np.nan)
@@ -266,7 +270,52 @@ class MamdaniEnergyFIS:
             "d_light": np.clip(_fill_nonfinite(light_grid, 0.0), 0.0, 100.0),
             "m_plug": np.clip(_fill_nonfinite(plug_grid, 0.0), 0.0, 1.0),
         }
+        self._save_centroid_cache()
         self._compiled = True
+
+    def _centroid_cache_candidates(self) -> Tuple[Path, Path]:
+        from data_model import _bundle_dir, app_dir
+
+        bundled = _bundle_dir() / "models" / "fis_centroid.npz"
+        local = app_dir() / "models" / "fis_centroid.npz"
+        return bundled, local
+
+    def _load_centroid_cache(self) -> bool:
+        bundled, local = self._centroid_cache_candidates()
+        path = bundled if bundled.is_file() else local
+        if not path.is_file():
+            return False
+        try:
+            cached = np.load(path)
+            occ = np.asarray(cached["occ_grid"], dtype=float)
+            err = np.asarray(cached["err_grid"], dtype=float)
+            if occ.shape != self.occ_grid.shape or err.shape != self.err_grid.shape:
+                return False
+            if not np.allclose(occ, self.occ_grid) or not np.allclose(err, self.err_grid):
+                return False
+            self.tables = {
+                "t_set": np.asarray(cached["t_set"], dtype=float),
+                "d_light": np.asarray(cached["d_light"], dtype=float),
+                "m_plug": np.asarray(cached["m_plug"], dtype=float),
+            }
+        except (OSError, KeyError, ValueError):
+            return False
+        return all(name in self.tables for name in ("t_set", "d_light", "m_plug"))
+
+    def _save_centroid_cache(self) -> None:
+        _bundled, local = self._centroid_cache_candidates()
+        try:
+            local.parent.mkdir(parents=True, exist_ok=True)
+            np.savez(
+                local,
+                occ_grid=self.occ_grid,
+                err_grid=self.err_grid,
+                t_set=self.tables["t_set"],
+                d_light=self.tables["d_light"],
+                m_plug=self.tables["m_plug"],
+            )
+        except OSError:
+            return
 
     def _new_simulation(self) -> ctrl.ControlSystemSimulation:
         try:

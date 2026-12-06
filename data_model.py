@@ -157,6 +157,7 @@ def _synthetic_indoor(
 def prepare_sequences(
     df: pd.DataFrame,
     config: Optional[Config] = None,
+    build_windows: bool = True,
 ) -> Dict[str, Any]:
     """
     Clean data, split chronologically, fit scaler on train `t_indoor` only,
@@ -196,9 +197,16 @@ def prepare_sequences(
     val_s = _scale_split(val_df)
     test_s = _scale_split(test_df)
 
-    (X_train, y_train) = _windows_for_split(train_s, k, delta)
-    (X_val, y_val) = _windows_for_split(val_s, k, delta)
-    (X_test, y_test) = _windows_for_split(test_s, k, delta)
+    if build_windows:
+        (X_train, y_train) = _windows_for_split(train_s, k, delta)
+        (X_val, y_val) = _windows_for_split(val_s, k, delta)
+        (X_test, y_test) = _windows_for_split(test_s, k, delta)
+    else:
+        empty_x = np.empty((0, k, 2), dtype=np.float32)
+        empty_y = np.empty((0,), dtype=np.float32)
+        X_train, y_train = empty_x, empty_y
+        X_val, y_val = empty_x, empty_y
+        X_test, y_test = empty_x, empty_y
 
     return {
         "train": (X_train, y_train),
