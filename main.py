@@ -14,7 +14,7 @@ import argparse
 import random
 from dataclasses import replace
 from pathlib import Path
-from typing import Dict, List, Sequence, Tuple
+from typing import Dict, List, Sequence, Tuple, Union
 
 import matplotlib
 
@@ -35,8 +35,10 @@ from control_sim import (
 )
 from data_model import (
     LSTMOccupancyForecaster,
+    app_dir,
     load_or_generate_data,
     make_dataloaders,
+    occupancy_model_path,
     prepare_sequences,
     train_lstm,
 )
@@ -93,7 +95,7 @@ def train_or_load(seq_bundle: dict, config: Config, epochs: int) -> nn.Module:
     """Load ``models/lstm_occupancy.pt`` when it exists; otherwise train and reload."""
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     model = LSTMOccupancyForecaster(config).to(device)
-    path = Path("models/lstm_occupancy.pt")
+    path = occupancy_model_path()
     if path.is_file():
         try:
             model.load_state_dict(_load_state(path, device))
@@ -109,6 +111,7 @@ def train_or_load(seq_bundle: dict, config: Config, epochs: int) -> nn.Module:
     metrics = train_lstm(train_loader, val_loader, trained_cfg, test_loader=test_loader)
     printable = ", ".join(f"{name}={value:.4f}" for name, value in metrics.items())
     print(f"LSTM test metrics: {printable}")
+    path = app_dir() / "models" / "lstm_occupancy.pt"
     model.load_state_dict(_load_state(path, device))
     model.eval()
     return model
@@ -325,7 +328,7 @@ def _day_slice(frame: pd.DataFrame, day: pd.Timestamp) -> pd.DataFrame:
 
 
 def plot_daily_trajectory(results: Dict[str, List[RoomSimResult]], path: Path) -> None:
-    def _room_frame(method: str, room_id: int) -> pd.DataFrame:
+    def _room_frame(method: str, room_id: Union[int, str]) -> pd.DataFrame:
         for room in results[method]:
             if room.room_id == room_id:
                 return room.frame
@@ -444,7 +447,7 @@ def main() -> None:
     results, fis = run_controllers(df, test_df, model, seq_bundle["scaler"], config)
     stats = collect_stats(results)
 
-    results_dir = Path("results")
+    results_dir = app_dir() / "results"
     figures_dir = results_dir / "figures"
     write_metrics_csv(stats, results_dir / "metrics_summary.csv")
     write_metrics_latex(stats, results_dir / "metrics_table.tex")

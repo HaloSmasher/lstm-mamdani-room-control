@@ -13,3 +13,7 @@ results/
 .DS_Store
 Thumbs.db
 *.zip
+
+build/
+dist/
+*.spec

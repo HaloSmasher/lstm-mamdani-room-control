@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -24,6 +25,45 @@ from config import Config, DEFAULT_CONFIG
 ArrayLike = Union[np.ndarray, torch.Tensor]
 
 
+def app_dir() -> Path:
+    """Folder that holds the script, or the executable when frozen."""
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return Path(__file__).resolve().parent
+
+
+def _bundle_dir() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        return Path(meipass)
+    return app_dir()
+
+
+def resolve_dataset_path(csv_path: str = "data/apartment_iot_12m.csv") -> Path:
+    """Prefer a CSV next to the program, then one bundled inside the executable."""
+    requested = Path(csv_path)
+    if requested.is_file():
+        return requested
+    beside = app_dir() / csv_path
+    if beside.is_file():
+        return beside
+    bundled = _bundle_dir() / csv_path
+    if bundled.is_file():
+        return bundled
+    return beside
+
+
+def occupancy_model_path() -> Path:
+    """Load a checkpoint beside the program or from the bundle; save beside the program."""
+    local = app_dir() / "models" / "lstm_occupancy.pt"
+    if local.is_file():
+        return local
+    bundled = _bundle_dir() / "models" / "lstm_occupancy.pt"
+    if bundled.is_file():
+        return bundled
+    return local
+
+
 def load_or_generate_data(
     csv_path: str = "data/apartment_iot_12m.csv",
     config: Optional[Config] = None,
@@ -31,7 +71,7 @@ def load_or_generate_data(
 ) -> pd.DataFrame:
     """Load apartment IoT CSV if present; otherwise synthesize and persist a 12-month dataset."""
     config = config or DEFAULT_CONFIG
-    path = Path(csv_path)
+    path = resolve_dataset_path(csv_path)
     if path.is_file():
         return pd.read_csv(path, parse_dates=["timestamp"])
 
@@ -228,14 +268,14 @@ def train_lstm(
     optimizer = torch.optim.Adam(model.parameters(), lr=config.lstm.lr)
     criterion = nn.BCELoss()
 
-    save_path = Path("models/lstm_occupancy.pt")
+    save_path = app_dir() / "models" / "lstm_occupancy.pt"
     save_path.parent.mkdir(parents=True, exist_ok=True)
 
     best_val = float("inf")
     best_state: Optional[Dict[str, torch.Tensor]] = None
     epochs_no_improve = 0
 
-    for _epoch in range(config.lstm.max_epochs):
+    for epoch in range(config.lstm.max_epochs):
         model.train()
         for xb, yb in train_loader:
             xb, yb = xb.to(device), yb.to(device)
@@ -246,6 +286,7 @@ def train_lstm(
             optimizer.step()
 
         val_loss = _eval_loss(model, val_loader, criterion, device)
+        print(f"Epoch {epoch + 1}: val_loss={val_loss:.4f}", flush=True)
         if val_loss < best_val:
             best_val = val_loss
             best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}

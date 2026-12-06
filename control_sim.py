@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
-from typing import Deque, Dict, List, Optional, Tuple
+from typing import Deque, Dict, List, Optional, Tuple, Union
 
 import numpy as np
 import pandas as pd
@@ -55,11 +55,29 @@ class ControlObs:
     window: np.ndarray  # (lookback, 2): past occupancy and raw indoor °C
 
 
+RoomId = Union[int, str]
+
+
+def _room_key(value: object) -> RoomId:
+    """Keep numeric ids as ints and named rooms (``Living_Room``) as strings."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text.lstrip("-").isdigit():
+            return int(text)
+        return text
+    if isinstance(value, (int, np.integer)):
+        return int(value)
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return str(value)
+
+
 @dataclass
 class RoomSimResult:
     """Closed-loop log and scalar metrics for one room and one controller."""
 
-    room_id: int
+    room_id: RoomId
     method: str
     frame: pd.DataFrame
     metrics: Dict[str, float]
@@ -349,7 +367,7 @@ class RoomThermalEnv:
         occupancy: float,
         t_outdoor: float,
         timestamp: pd.Timestamp,
-        room_id: int,
+        room_id: RoomId,
     ) -> Dict[str, object]:
         occ = float(np.clip(occupancy, 0.0, 1.0))
         t_set = float(np.clip(action.t_set, self.t_lo, self.t_hi))
@@ -383,7 +401,7 @@ class RoomThermalEnv:
         self.t_indoor = t_next
         return {
             "timestamp": timestamp,
-            "room_id": int(room_id),
+            "room_id": room_id,
             "occupancy": occ,
             "t_outdoor": float(t_outdoor),
             "t_indoor": t_next,
@@ -583,7 +601,7 @@ def simulate_room(
     room_test = room_test.sort_values("timestamp")
     if room_test.empty:
         raise ValueError("Room test frame is empty.")
-    room_id = int(room_test["room_id"].iloc[0])
+    room_id = _room_key(room_test["room_id"].iloc[0])
     t_init = float(room_test["t_indoor"].iloc[0])
     occ_init = float(room_test["occupancy"].iloc[0])
     occ_hist, tin_hist = _seed_history(warmup, lookback, t_init, occ_init)
@@ -630,14 +648,14 @@ def simulate_room(
 
 def _room_slices(
     df: pd.DataFrame, test_df: pd.DataFrame, lookback: int
-) -> List[Tuple[int, pd.DataFrame, pd.DataFrame]]:
-    slices: List[Tuple[int, pd.DataFrame, pd.DataFrame]] = []
+) -> List[Tuple[RoomId, pd.DataFrame, pd.DataFrame]]:
+    slices: List[Tuple[RoomId, pd.DataFrame, pd.DataFrame]] = []
     ordered = test_df.sort_values(["room_id", "timestamp"])
     for room_id, room in ordered.groupby("room_id", sort=True):
         room = room.sort_values("timestamp")
         t0 = pd.Timestamp(room["timestamp"].iloc[0])
         hist = df[(df["room_id"] == room_id) & (df["timestamp"] < t0)].sort_values("timestamp")
-        slices.append((int(room_id), room, hist.tail(lookback)))
+        slices.append((_room_key(room_id), room, hist.tail(lookback)))
     return slices
 
 
