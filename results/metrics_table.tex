@@ -1,0 +1,15 @@
+\begin{table}[ht]
+\centering
+\caption{Test-split control performance (mean $\pm$ standard deviation across rooms).}
+\label{tab:control_metrics}
+\begin{tabular}{lrrrrrr}
+\hline
+Method & Total (kWh) & Daily (kWh/day) & Peak (kW) & Comfort (\%) & Violation ($^\circ$C$\cdot$h) & Cost $J$ \\
+\hline
+Fixed schedule & 641.09 $\pm$ 7.44 & 11.76 $\pm$ 0.14 & 2.61 $\pm$ 0.00 & 54.73 $\pm$ 38.70 & 199.22 $\pm$ 193.32 & 740.71 $\pm$ 89.47 \\
+PID & 3196.78 $\pm$ 8.69 & 58.66 $\pm$ 0.16 & 2.61 $\pm$ 0.00 & 99.96 $\pm$ 0.06 & 0.17 $\pm$ 0.30 & 3196.87 $\pm$ 8.83 \\
+Reactive FLC & 1423.13 $\pm$ 139.00 & 26.12 $\pm$ 2.55 & 2.58 $\pm$ 0.00 & 89.65 $\pm$ 3.74 & 10.98 $\pm$ 3.72 & 1428.62 $\pm$ 140.83 \\
+LSTM-Mamdani & 1419.48 $\pm$ 139.24 & 26.05 $\pm$ 2.56 & 2.58 $\pm$ 0.00 & 79.88 $\pm$ 7.25 & 71.84 $\pm$ 23.55 & 1455.40 $\pm$ 150.99 \\
+\hline
+\end{tabular}
+\end{table}

@@ -5,3 +5,4 @@ scikit-fuzzy==0.4.2
 scikit-learn
 matplotlib
 seaborn
+onnxruntime==1.18.1

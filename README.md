@@ -24,15 +24,7 @@ python main.py --epochs 50
 
 `--epochs` is only the cap for training. Early stopping still applies. If `models/lstm_occupancy.pt` is already there, training is skipped and that file is loaded.
 
-When it finishes, `results/` contains:
-
-- `metrics_summary.csv` and `metrics_table.tex`
-- `figures/fig_baseline_comparison.png`
-- `figures/fig_ablation_sensitivity.png`
-- `figures/fig_daily_trajectory.png`
-- `figures/fig_fuzzy_mfs_surface.png`
-
-`results/` and `models/` are local. They are not in the git history.
+When it finishes, `results/` also has the comparison figures. The test-split table is `results/metrics_summary.csv` in this repository. Checkpoints, ONNX files, and the other result files stay local.
 
 ## Replay one room
 
@@ -40,6 +32,8 @@ When it finishes, `results/` contains:
 python launch_controller.py
 ```
 
-This opens a window and steps through the test split. One second on the timer is one 15-minute sample. Indoor temperature is the simulated room. Occupancy and outdoor temperature come from the csv. It needs the checkpoint from `main.py`; the first run of the window also builds `models/fis_centroid.npz` so the next start is quicker.
+This opens a window and steps through the test split. One second on the timer is one 15-minute sample. Indoor temperature is the simulated room. Occupancy and outdoor temperature come from the csv.
 
-Play, pause, and step are in the window. The controller menu switches between LSTM-Mamdani, the fixed schedule, PID, and the fuzzy-only case.
+The window reads `models/lstm_occupancy.onnx` and `models/indoor_scaler.npz`. Those files are local. The first run also builds `models/fis_centroid.npz`.
+
+Play, pause, and step are in the window. Status, devices, temperature, a short log, and the running cost J are on the same screen. The controller menu switches between LSTM-Mamdani, the fixed schedule, PID, and the fuzzy-only case.

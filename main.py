@@ -35,6 +35,7 @@ from control_sim import (
 )
 from data_model import (
     LSTMOccupancyForecaster,
+    TorchOccupancyPredictor,
     app_dir,
     load_or_generate_data,
     make_dataloaders,
@@ -444,7 +445,8 @@ def main() -> None:
     )
 
     model = train_or_load(seq_bundle, config, args.epochs)
-    results, fis = run_controllers(df, test_df, model, seq_bundle["scaler"], config)
+    predictor = TorchOccupancyPredictor(model)
+    results, fis = run_controllers(df, test_df, predictor, seq_bundle["scaler"], config)
     stats = collect_stats(results)
 
     results_dir = app_dir() / "results"

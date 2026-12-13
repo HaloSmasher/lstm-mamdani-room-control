@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import math
-import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
@@ -21,47 +20,12 @@ from sklearn.preprocessing import MinMaxScaler
 from torch.utils.data import DataLoader, TensorDataset
 
 from config import Config, DEFAULT_CONFIG
+from paths import app_dir, bundle_dir, occupancy_model_path, resolve_dataset_path
+from replay_data import chronological_split
 
 ArrayLike = Union[np.ndarray, torch.Tensor]
 
-
-def app_dir() -> Path:
-    """Folder that holds the script, or the executable when frozen."""
-    if getattr(sys, "frozen", False):
-        return Path(sys.executable).resolve().parent
-    return Path(__file__).resolve().parent
-
-
-def _bundle_dir() -> Path:
-    meipass = getattr(sys, "_MEIPASS", None)
-    if meipass:
-        return Path(meipass)
-    return app_dir()
-
-
-def resolve_dataset_path(csv_path: str = "data/apartment_iot_12m.csv") -> Path:
-    """Prefer a CSV next to the program, then one bundled inside the executable."""
-    requested = Path(csv_path)
-    if requested.is_file():
-        return requested
-    beside = app_dir() / csv_path
-    if beside.is_file():
-        return beside
-    bundled = _bundle_dir() / csv_path
-    if bundled.is_file():
-        return bundled
-    return beside
-
-
-def occupancy_model_path() -> Path:
-    """Load a checkpoint beside the program or from the bundle; save beside the program."""
-    local = app_dir() / "models" / "lstm_occupancy.pt"
-    if local.is_file():
-        return local
-    bundled = _bundle_dir() / "models" / "lstm_occupancy.pt"
-    if bundled.is_file():
-        return bundled
-    return local
+_bundle_dir = bundle_dir
 
 
 def load_or_generate_data(
@@ -167,22 +131,7 @@ def prepare_sequences(
     k = config.lookback
     delta = config.horizon
 
-    work = df.drop_duplicates(subset=["timestamp", "room_id"]).dropna()
-    work = work.sort_values(["room_id", "timestamp"]).reset_index(drop=True)
-
-    train_ratio, val_ratio, _test_ratio = config.split_ratios
-    unique_ts = work["timestamp"].drop_duplicates().sort_values()
-    n_ts = len(unique_ts)
-    train_end = int(n_ts * train_ratio)
-    val_end = int(n_ts * (train_ratio + val_ratio))
-
-    train_ts = set(unique_ts.iloc[:train_end])
-    val_ts = set(unique_ts.iloc[train_end:val_end])
-    test_ts = set(unique_ts.iloc[val_end:])
-
-    train_df = work[work["timestamp"].isin(train_ts)]
-    val_df = work[work["timestamp"].isin(val_ts)]
-    test_df = work[work["timestamp"].isin(test_ts)]
+    _work, train_df, val_df, test_df = chronological_split(df, config)
 
     scaler = MinMaxScaler()
     train_indoor = train_df[["t_indoor"]].to_numpy()
@@ -258,6 +207,23 @@ class LSTMOccupancyForecaster(nn.Module):
         out, _ = self.lstm2(out)
         last = out[:, -1, :]
         return torch.sigmoid(self.head(last)).squeeze(-1)
+
+
+class TorchOccupancyPredictor:
+    """Adapter so the controller can call ``predict_occupancy`` on a PyTorch net."""
+
+    def __init__(self, model: nn.Module, device: Optional[torch.device] = None) -> None:
+        self.model = model
+        self.device = device or next(model.parameters()).device
+        self.model.to(self.device)
+        self.model.eval()
+
+    def predict_occupancy(self, feats: np.ndarray) -> float:
+        window = np.asarray(feats, dtype=np.float32)[None, ...]
+        x = torch.from_numpy(window).to(self.device)
+        with torch.no_grad():
+            pred = self.model(x).detach().cpu().numpy()
+        return float(np.reshape(pred, -1)[0])
 
 
 def train_lstm(

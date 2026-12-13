@@ -21,10 +21,7 @@ from typing import Deque, Dict, List, Optional, Tuple, Union
 import numpy as np
 import pandas as pd
 import skfuzzy as fuzz
-import torch
 from skfuzzy import control as ctrl
-from sklearn.preprocessing import MinMaxScaler
-from torch import nn
 
 from config import Config, DEFAULT_CONFIG
 
@@ -274,7 +271,7 @@ class MamdaniEnergyFIS:
         self._compiled = True
 
     def _centroid_cache_candidates(self) -> Tuple[Path, Path]:
-        from data_model import _bundle_dir, app_dir
+        from paths import app_dir, bundle_dir as _bundle_dir
 
         bundled = _bundle_dir() / "models" / "fis_centroid.npz"
         local = app_dir() / "models" / "fis_centroid.npz"
@@ -428,6 +425,7 @@ class RoomThermalEnv:
         q_gain = self.P_OCC_KW * occ + self.LIGHT_HEAT_FRAC * p_light + self.PLUG_HEAT_FRAC * p_plug
 
         t = self.t_indoor
+        t_before = t
         dt = self.dt_h
         c = self.C_KWH_PER_C
         t_free = t + (dt / (self.R_C_PER_KW * c)) * (float(t_outdoor) - t) + (dt / c) * q_gain
@@ -457,7 +455,11 @@ class RoomThermalEnv:
             "t_set": t_set,
             "d_light": d_light,
             "m_plug": m_plug,
+            "t_before": float(t_before),
             "e_total": float(e_total),
+            "p_hvac": float(p_hvac),
+            "p_light": float(p_light),
+            "p_plug": float(p_plug),
             "p_kw": p_kw,
             "v_comfort": v_comfort,
         }
@@ -594,8 +596,8 @@ class LSTMMamdaniController(BaseController):
 
     def __init__(
         self,
-        model: nn.Module,
-        scaler: MinMaxScaler,
+        model: object,
+        scaler: object,
         fis: MamdaniEnergyFIS,
         config: Optional[Config] = None,
     ) -> None:
@@ -605,17 +607,12 @@ class LSTMMamdaniController(BaseController):
         self.fis = fis
         self.t_target = float(config.control.t_target)
         self.lookback = int(config.lookback)
-        self.device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        self.model.to(self.device)
-        self.model.eval()
 
     def _predict(self, window: np.ndarray) -> float:
         temps = np.asarray(window[:, 1], dtype=np.float64).reshape(-1, 1)
         scaled = np.asarray(self.scaler.transform(temps), dtype=np.float64).reshape(-1)
         feats = np.column_stack([np.asarray(window[:, 0], dtype=np.float64), scaled]).astype(np.float32)
-        x = torch.from_numpy(feats).unsqueeze(0).to(self.device)
-        with torch.no_grad():
-            pred = float(self.model(x).detach().cpu().item())
+        pred = float(self.model.predict_occupancy(feats))
         return float(np.clip(pred, 0.0, 1.0))
 
     def act(self, obs: ControlObs) -> ControlAction:
@@ -719,8 +716,8 @@ def _room_slices(
 
 
 def build_controllers(
-    model: nn.Module,
-    scaler: MinMaxScaler,
+    model: object,
+    scaler: object,
     config: Optional[Config] = None,
 ) -> Tuple[List[BaseController], MamdaniEnergyFIS]:
     config = config or DEFAULT_CONFIG
@@ -737,8 +734,8 @@ def build_controllers(
 def run_controllers(
     df: pd.DataFrame,
     test_df: pd.DataFrame,
-    model: nn.Module,
-    scaler: MinMaxScaler,
+    model: object,
+    scaler: object,
     config: Optional[Config] = None,
 ) -> Tuple[Dict[str, List[RoomSimResult]], MamdaniEnergyFIS]:
     """Simulate the four controllers on every room of the chronological test split."""

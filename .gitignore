@@ -7,8 +7,12 @@ __pycache__/
 .ruff_cache/
 
 models/
-results/
 *.pt
+*.onnx
+
+results/*
+!results/metrics_summary.csv
+!results/metrics_table.tex
 
 .DS_Store
 Thumbs.db
@@ -16,4 +20,6 @@ Thumbs.db
 
 build/
 dist/
+dist-log/
+dist-new/
 *.spec
