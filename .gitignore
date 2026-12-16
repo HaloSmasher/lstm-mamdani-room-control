@@ -19,8 +19,7 @@ Thumbs.db
 *.zip
 
 build/
-dist/*
-!dist/room-controller.exe
+dist/
 dist-log/
 dist-new/
 *.spec
