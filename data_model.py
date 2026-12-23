@@ -28,12 +28,52 @@ ArrayLike = Union[np.ndarray, torch.Tensor]
 _bundle_dir = bundle_dir
 
 
+# Column order and room order of data/apartment_iot_12m.csv.
+_ROOMS: Tuple[str, ...] = ("Living_Room", "Bedroom_1", "Study_Room")
+_COLUMNS: Tuple[str, ...] = (
+    "timestamp",
+    "room_id",
+    "occupancy",
+    "pir_motion",
+    "co2_ppm",
+    "t_indoor",
+    "t_outdoor",
+    "power_kw",
+)
+# (start_hour, end_hour, probability). Weekday tuple, then weekend tuple.
+_OCC_BANDS: Dict[str, Tuple[Tuple[Tuple[float, float, float], ...], Tuple[Tuple[float, float, float], ...]]] = {
+    "Living_Room": (
+        ((7, 8, 0.45), (8, 9, 0.57), (9, 10, 0.25), (18, 19, 0.51), (19, 22, 0.81), (22, 23, 0.78), (23, 24, 0.29)),
+        ((8, 9, 0.19), (9, 23, 0.73), (23, 24, 0.21)),
+    ),
+    "Bedroom_1": (
+        ((0, 7, 0.92), (7, 8, 0.41), (22, 23, 0.25), (23, 24, 0.80)),
+        ((0, 7, 0.90), (7, 8, 0.35), (13, 16, 0.31), (22, 23, 0.27), (23, 24, 0.81)),
+    ),
+    "Study_Room": (
+        ((9, 12, 0.60), (12, 13, 0.45), (13, 14, 0.13), (14, 18, 0.65), (18, 19, 0.23), (20, 23, 0.60), (23, 24, 0.22)),
+        ((9, 12, 0.56), (12, 13, 0.45), (13, 14, 0.12), (14, 18, 0.65), (18, 19, 0.24), (20, 23, 0.60), (23, 24, 0.20)),
+    ),
+}
+_OCC_DEFAULT: Dict[str, Tuple[float, float]] = {
+    "Living_Room": (0.10, 0.08),
+    "Bedroom_1": (0.05, 0.05),
+    "Study_Room": (0.06, 0.06),
+}
+
+
 def load_or_generate_data(
     csv_path: str = "data/apartment_iot_12m.csv",
     config: Optional[Config] = None,
-    num_rooms: int = 4,
 ) -> pd.DataFrame:
-    """Load apartment IoT CSV if present; otherwise synthesize and persist a 12-month dataset."""
+    """Load the apartment CSV if present; otherwise synthesize and save one.
+
+    Generation uses the same steps as before: one random stream, a 15-minute
+    calendar, then outdoor temperature, an occupancy schedule, and an indoor
+    lag. The saved table matches the current file: 2025, three named rooms,
+    and PIR, CO2, and power beside the original columns. An existing file is
+    read and left unchanged.
+    """
     config = config or DEFAULT_CONFIG
     path = resolve_dataset_path(csv_path)
     if path.is_file():
@@ -41,81 +81,166 @@ def load_or_generate_data(
 
     rng = np.random.default_rng(config.seed)
     steps_per_year = 365 * 24 * (60 // config.sampling_interval_min)  # 35_040 @ 15 min
-    start = pd.Timestamp("2024-01-01 00:00:00")
     timestamps = pd.date_range(
-        start=start, periods=steps_per_year, freq=f"{config.sampling_interval_min}min"
+        start="2025-01-01 00:00:00",
+        periods=steps_per_year,
+        freq=f"{config.sampling_interval_min}min",
     )
+    t_outdoor = _synthetic_outdoor(timestamps, rng)
+    power = _synthetic_power(timestamps, rng)
 
     rows: List[Dict[str, Any]] = []
-    for room_id in range(1, num_rooms + 1):
-        t_outdoor = _synthetic_outdoor(timestamps, rng, room_id)
+    for room_id in _ROOMS:
         occupancy = _synthetic_occupancy(timestamps, rng, room_id)
-        t_indoor = _synthetic_indoor(t_outdoor, occupancy, rng, room_id)
-        for ts, occ, ti, to in zip(timestamps, occupancy, t_indoor, t_outdoor):
+        t_indoor = _synthetic_indoor(t_outdoor, occupancy, rng)
+        pir = _synthetic_pir(occupancy, rng)
+        co2 = _synthetic_co2(occupancy, rng)
+        room_power = _room_power(power, timestamps, rng, room_id)
+        for ts, occ, motion, ppm, ti, to, kw in zip(
+            timestamps, occupancy, pir, co2, t_indoor, t_outdoor, room_power
+        ):
             rows.append(
                 {
                     "timestamp": ts,
                     "room_id": room_id,
                     "occupancy": int(occ),
+                    "pir_motion": int(motion),
+                    "co2_ppm": float(ppm),
                     "t_indoor": float(ti),
                     "t_outdoor": float(to),
+                    "power_kw": float(kw),
                 }
             )
 
-    df = pd.DataFrame(rows)
+    df = pd.DataFrame(rows, columns=list(_COLUMNS))
+    df = _with_gaps_and_duplicates(df, rng)
     path.parent.mkdir(parents=True, exist_ok=True)
     df.to_csv(path, index=False)
     return df
 
 
-def _synthetic_outdoor(
-    timestamps: pd.DatetimeIndex, rng: np.random.Generator, room_id: int
-) -> np.ndarray:
-    """Seasonal outdoor temperature with diurnal ripple and room-specific bias."""
+def _synthetic_outdoor(timestamps: pd.DatetimeIndex, rng: np.random.Generator) -> np.ndarray:
+    """Seasonal outdoor temperature plus a daily ripple. Shared by every room."""
     day_of_year = timestamps.dayofyear.to_numpy(dtype=float)
     hour = timestamps.hour.to_numpy(dtype=float) + timestamps.minute.to_numpy(dtype=float) / 60.0
-    seasonal = 12.0 * np.sin(2 * math.pi * (day_of_year - 80) / 365.0) + 18.0
-    diurnal = 4.0 * np.sin(2 * math.pi * (hour - 14) / 24.0)
+    seasonal = 6.5 * np.sin(2 * math.pi * (day_of_year - 106) / 365.0) + 24.5
+    diurnal = 3.5 * np.sin(2 * math.pi * (hour - 15) / 24.0)
     noise = rng.normal(0.0, 0.6, size=len(timestamps))
-    return seasonal + diurnal + noise + 0.3 * room_id
+    return np.round(seasonal + diurnal + noise, 2)
+
+
+def _occupancy_base(room_id: str, ts: pd.Timestamp) -> float:
+    """Weekday and weekend routines. Hours outside a band use the room default."""
+    weekend = ts.dayofweek >= 5
+    bands = _OCC_BANDS[room_id][1 if weekend else 0]
+    hour = ts.hour + ts.minute / 60.0
+    for start, end, probability in bands:
+        if start <= hour < end:
+            return probability
+    return _OCC_DEFAULT[room_id][1 if weekend else 0]
 
 
 def _synthetic_occupancy(
-    timestamps: pd.DatetimeIndex, rng: np.random.Generator, room_id: int
+    timestamps: pd.DatetimeIndex, rng: np.random.Generator, room_id: str
 ) -> np.ndarray:
-    """Weekday vs weekend occupancy routines with stochastic flip."""
+    """Schedule probability, a small nudge, then a coin flip. Same as the old generator."""
     occ = np.zeros(len(timestamps), dtype=np.int8)
     for i, ts in enumerate(timestamps):
-        is_weekend = ts.dayofweek >= 5
-        hour = ts.hour + ts.minute / 60.0
-        if is_weekend:
-            base = 1.0 if 9.0 <= hour < 23.0 else 0.15
-        else:
-            if room_id % 2 == 0:
-                base = 1.0 if (7.0 <= hour < 9.0) or (18.0 <= hour < 23.0) else 0.1
-            else:
-                base = 1.0 if 8.0 <= hour < 22.0 else 0.08
+        base = _occupancy_base(room_id, ts)
         p = min(max(base + rng.normal(0, 0.05), 0.0), 1.0)
         occ[i] = 1 if rng.random() < p else 0
     return occ
+
+
+def _synthetic_pir(occupancy: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """PIR follows occupancy, with a false alarm on an empty step and a miss on an occupied one."""
+    pir = occupancy.copy()
+    for i, occ in enumerate(occupancy):
+        if occ == 0 and rng.random() < 0.02:
+            pir[i] = 1
+        elif occ == 1 and rng.random() < 0.08:
+            pir[i] = 0
+    return pir
+
+
+def _synthetic_co2(occupancy: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Same lag as indoor temperature: step toward 420 ppm empty or 730 ppm occupied."""
+    co2 = np.empty(len(occupancy), dtype=float)
+    co2[0] = 420.0
+    for i in range(1, len(occupancy)):
+        level = 730.0 if occupancy[i] else 420.0
+        co2[i] = co2[i - 1] + 0.11 * (level - co2[i - 1])
+        co2[i] += rng.normal(0.0, 5.0)
+        co2[i] = min(max(co2[i], 400.0), 730.0)
+    return np.round(co2, 1)
 
 
 def _synthetic_indoor(
     t_outdoor: np.ndarray,
     occupancy: np.ndarray,
     rng: np.random.Generator,
-    room_id: int,
 ) -> np.ndarray:
-    """First-order thermal lag toward outdoor with HVAC pull when occupied."""
+    """First-order lag toward outdoor temperature, and a pull to 24 °C when occupied."""
     target = 24.0
-    t = np.empty_like(t_outdoor, dtype=float)
+    t = np.empty(len(t_outdoor), dtype=float)
     t[0] = target + rng.normal(0, 0.3)
     for i in range(1, len(t_outdoor)):
-        alpha = 0.04 if occupancy[i] else 0.08
-        hvac_pull = 0.25 * (target - t[i - 1]) if occupancy[i] else 0.0
+        alpha = 0.024 if occupancy[i] else 0.012
+        hvac_pull = 0.03 * (target - t[i - 1]) if occupancy[i] else 0.0
         t[i] = t[i - 1] + alpha * (t_outdoor[i] - t[i - 1]) + hvac_pull
-        t[i] += rng.normal(0, 0.15)
-    return t
+        t[i] += rng.normal(0, 0.20)
+    return np.round(t, 2)
+
+
+def _synthetic_power(timestamps: pd.DatetimeIndex, rng: np.random.Generator) -> np.ndarray:
+    """One load series: low at night, and a high or standby level through the day."""
+    power = np.empty(len(timestamps), dtype=float)
+    high = False
+    for i, ts in enumerate(timestamps):
+        hour = ts.hour + ts.minute / 60.0
+        if rng.random() < 0.15:
+            if 7.0 <= hour < 23.0:
+                p_high = 0.65 + 0.15 * math.sin(2 * math.pi * (hour - 8.0) / 24.0)
+            else:
+                p_high = 0.12 if hour >= 23.0 else 0.0
+            high = rng.random() < p_high
+        if hour < 7.0 or (hour >= 23.0 and not high):
+            if rng.random() < 0.85:
+                power[i] = rng.normal(0.07, 0.012)
+            else:
+                power[i] = rng.normal(0.22, 0.06)
+        elif high:
+            level = 1.76 + 0.08 * math.sin(2 * math.pi * (hour - 9.0) / 24.0)
+            power[i] = level + rng.normal(0.0, 0.19)
+        else:
+            power[i] = rng.normal(0.39, 0.018)
+    return power
+
+
+def _room_power(
+    shared: np.ndarray,
+    timestamps: pd.DatetimeIndex,
+    rng: np.random.Generator,
+    room_id: str,
+) -> np.ndarray:
+    """Shared load plus a little room noise. The bedroom is higher overnight."""
+    hour = timestamps.hour.to_numpy()
+    power = shared + rng.normal(0.0, 0.026, size=len(shared))
+    if room_id == "Bedroom_1":
+        power[hour < 7] += 0.16
+        power[hour >= 23] += 0.10
+    return np.round(np.clip(power, 0.0, 2.25), 3)
+
+
+def _with_gaps_and_duplicates(df: pd.DataFrame, rng: np.random.Generator) -> pd.DataFrame:
+    """Blank 525 indoor temperatures, then append 50 exact copies of rows that still have one."""
+    out = df.copy()
+    blank_at = rng.choice(len(out), size=525, replace=False)
+    indoor_col = out.columns.get_loc("t_indoor")
+    out.iloc[blank_at, indoor_col] = np.nan
+    filled = np.flatnonzero(out["t_indoor"].notna().to_numpy())
+    pick = rng.choice(filled, size=50, replace=False)
+    return pd.concat([out, out.iloc[pick]], ignore_index=True)
 
 
 def prepare_sequences(
